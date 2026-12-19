@@ -125,7 +125,7 @@ class JarvisService : Service(), RecognitionListener {
     private fun handle(s: String) {
         awakeUntil = System.currentTimeMillis() + window
         toast("Heard: $s")
-        val w = s.split(" ").filter { it.isNotBlank() }
+        val w = s.split(" ").filter { it.isNotBlank() }.dropWhile { it == "yes" || it == "yeah" || it == "yep" }
         if (w.isEmpty()) return
         val callW = setOf("call", "cool", "all", "fall", "tall", "hall", "cole", "caw", "calls")
         val sendW = setOf("send", "sent", "sand", "text", "message")
