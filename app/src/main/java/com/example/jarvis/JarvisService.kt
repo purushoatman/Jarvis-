@@ -29,7 +29,7 @@ class JarvisService : Service(), RecognitionListener {
     private var speech: SpeechService? = null
     private lateinit var tts: TextToSpeech
     private var awakeUntil = 0L
-    private var mutedUntil = 0L
+    @Volatile private var speaking = false
     private val window = 60000L
     private val ui = Handler(Looper.getMainLooper())
     private val wakeWords = listOf("jarvis", "jar vis", "travis", "jarvas", "javis", "jarves", "jarvice", "gar vis")
@@ -69,8 +69,8 @@ class JarvisService : Service(), RecognitionListener {
             tts.language = Locale.US
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) {}
-                override fun onDone(id: String?) { mutedUntil = System.currentTimeMillis() + 1200 }
-                override fun onError(id: String?) { mutedUntil = 0 }
+                override fun onDone(id: String?) { resumeSoon() }
+                override fun onError(id: String?) { resumeSoon() }
             })
         }
         StorageService.unpack(this, "model-en-us", "model",
@@ -84,9 +84,9 @@ class JarvisService : Service(), RecognitionListener {
     override fun onStartCommand(i: Intent?, f: Int, id: Int) = START_STICKY
 
     override fun onResult(h: String?) {
+        if (speaking) return
         val said = JSONObject(h ?: return).optString("text")
         if (said.isBlank()) return
-        if (tts.isSpeaking || System.currentTimeMillis() < mutedUntil) return
         val now = System.currentTimeMillis()
         val wake = wakeWords.firstOrNull { it in said }
         if (wake != null) {
@@ -98,9 +98,22 @@ class JarvisService : Service(), RecognitionListener {
         }
     }
 
+    // Stop the microphone while Jarvis talks, so it never hears its own voice.
     private fun say(t: String) {
-        mutedUntil = System.currentTimeMillis() + 4000
+        speaking = true
+        speech?.setPause(true)
         tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "j")
+        ui.postDelayed({ if (!tts.isSpeaking) resumeListening() }, 10000)
+    }
+
+    private fun resumeSoon() {
+        ui.postDelayed({ if (!tts.isSpeaking) resumeListening() }, 800)
+    }
+
+    private fun resumeListening() {
+        speaking = false
+        speech?.reset()
+        speech?.setPause(false)
     }
 
     private fun toast(t: String) {
