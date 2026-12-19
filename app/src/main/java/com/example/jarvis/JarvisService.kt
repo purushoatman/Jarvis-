@@ -9,6 +9,7 @@ import android.os.IBinder
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -22,6 +23,7 @@ class JarvisService : Service(), RecognitionListener {
     private var speech: SpeechService? = null
     private lateinit var tts: TextToSpeech
     private var awakeUntil = 0L
+    private var mutedUntil = 0L
     private val wakeWords = listOf("jarvis", "jar vis", "travis", "jarvas")
 
     override fun onBind(i: Intent?): IBinder? = null
@@ -40,7 +42,14 @@ class JarvisService : Service(), RecognitionListener {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         else startForeground(1, n)
 
-        tts = TextToSpeech(this) { tts.language = Locale.US }
+        tts = TextToSpeech(this) {
+            tts.language = Locale.US
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) { mutedUntil = System.currentTimeMillis() + 1200 }
+                override fun onError(id: String?) { mutedUntil = 0 }
+            })
+        }
         StorageService.unpack(this, "model-en-us", "model",
             { model: Model ->
                 speech = SpeechService(Recognizer(model, 16000.0f), 16000.0f)
@@ -54,10 +63,11 @@ class JarvisService : Service(), RecognitionListener {
     override fun onResult(h: String?) {
         val said = JSONObject(h ?: return).optString("text")
         if (said.isBlank()) return
+        if (tts.isSpeaking || System.currentTimeMillis() < mutedUntil) return
         val wake = wakeWords.firstOrNull { it in said }
         if (wake != null) {
             val cmd = said.substringAfter(wake).trim()
-            if (cmd.isBlank()) { awakeUntil = System.currentTimeMillis() + 8000; say("Yes") }
+            if (cmd.isBlank()) { awakeUntil = System.currentTimeMillis() + 12000; say("Yes") }
             else handle(cmd)
         } else if (System.currentTimeMillis() < awakeUntil) {
             awakeUntil = 0
@@ -65,9 +75,14 @@ class JarvisService : Service(), RecognitionListener {
         }
     }
 
-    private fun say(t: String) { tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "j") }
+    private fun say(t: String) {
+        mutedUntil = System.currentTimeMillis() + 4000
+        tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "j")
+    }
 
     private fun go(i: Intent) { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+
+    private fun norm(x: String) = x.lowercase().replace(Regex("[^a-z0-9]"), "")
 
     private fun handle(s: String) {
         when {
@@ -76,17 +91,20 @@ class JarvisService : Service(), RecognitionListener {
                 say("Opening gallery")
                 go(Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI))
             }
-            s.startsWith("call ") -> callContact(s.removePrefix("call ").trim())
-            s.startsWith("send ") -> sendWhatsapp(s.removePrefix("send ").trim())
-            s.startsWith("open ") -> openApp(s.removePrefix("open ").trim())
-            else -> say("Sorry, I did not get that")
+            "call " in s -> callContact(s.substringAfter("call ").trim())
+            "send " in s -> sendWhatsapp(s.substringAfter("send ").trim())
+            "open " in s -> openApp(s.substringAfter("open ").trim())
+            else -> say("I heard $s. I do not know that command")
         }
     }
 
     private fun openApp(name: String) {
+        var key = norm(name)
+        if (key == "whatsup") key = "whatsapp"
+        if (key.isEmpty()) { say("Which app?"); return }
         val pm = packageManager
         val list = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-        val hit = list.firstOrNull { it.loadLabel(pm).toString().lowercase().contains(name) }
+        val hit = list.firstOrNull { norm(it.loadLabel(pm).toString()).contains(key) }
         val launch = hit?.let { pm.getLaunchIntentForPackage(it.activityInfo.packageName) }
         if (launch != null) { say("Opening $name"); go(launch) } else say("I cannot find $name")
     }
